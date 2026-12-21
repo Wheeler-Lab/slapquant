@@ -1,7 +1,9 @@
+from collections import deque
 import pathlib
 import logging
 import os
 import re
+import shutil
 import subprocess
 from queue import Queue
 from typing import Literal
@@ -13,11 +15,23 @@ from ._utils import CandidateAlignment
 
 logger = logging.getLogger('bwamem')
 
-BWA_PATH = os.environ.get('BWA_PATH', 'bwa')
-
 SEQUENCE_RE = re.compile("^[A-Za-z]+$")
 
 ASSETS_PATH = pathlib.Path(__file__).parent / "__assets__/"
+
+
+def resolve_bwa_path() -> str:
+    """Resolve the BWA aligner executable.
+
+    Honors the ``BWA_PATH`` environment variable if set; otherwise prefers
+    ``bwa-mem2`` when available on ``PATH`` and falls back to ``bwa``.
+    """
+    env_path = os.environ.get('BWA_PATH')
+    if env_path:
+        return env_path
+    if shutil.which('bwa-mem2'):
+        return 'bwa-mem2'
+    return 'bwa'
 
 
 # Monkey patch threading.excepthook to terminate process on thread error
@@ -73,17 +87,22 @@ class BWAMEM:
                 raise FASTAValidationError(self.fasta_file)
 
     def _index_fasta(self):
-        logger.info('Indexing reference genome.')
+        bwa_path = resolve_bwa_path()
+        logger.info(f'Indexing reference genome using "{bwa_path}".')
         tempdir = pathlib.Path(self._working_directory.name)
         self.reference_fasta = tempdir / 'reference.fasta'
         logger.debug('Trying to hard link reference fasta.')
-        os.link(self.fasta_file, self.reference_fasta)
+        try:
+            os.link(self.fasta_file, self.reference_fasta)
+        except OSError:
+            logger.debug('Hard link failed; falling back to symlink.')
+            os.symlink(self.fasta_file.resolve(), self.reference_fasta)
 
         # Run BWA-MEM index in a subprocess.
         logger.debug('Starting indexing...')
         try:
-            subprocess.run([BWA_PATH, "index", self.reference_fasta],
-                           check=True, capture_output=True)
+            subprocess.run([bwa_path, "index", self.reference_fasta],
+                           check=True, capture_output=True, text=True)
         except subprocess.CalledProcessError as error:
             logger.error(
                 "BWA indexing failed. Output of BWA index was:\n"
@@ -128,9 +147,10 @@ class BWAMEM:
         # into a queue for further processing. This is done in a separate
         # thread to allow for parallel processing.
         def line_generator():
+            bwa_path = resolve_bwa_path()
             for fname in readfiles:
-                this_logger.info('Starting to align reads.')
-                cmd = [BWA_PATH, "mem", "-t",
+                this_logger.info(f'Starting to align reads with "{bwa_path}".')
+                cmd = [bwa_path, "mem", "-t",
                        str(threads), "-Y", self.reference_fasta, fname]
                 this_logger.debug(
                     f'Starting BWA-MEM: "{" ".join([str(v) for v in cmd])}')
@@ -140,6 +160,26 @@ class BWAMEM:
                     text=True,
                     stderr=subprocess.PIPE
                 )
+                # Continuously drain bwa's stderr in a background thread so
+                # verbose aligners (especially bwa-mem2 or bwa-mem on large
+                # inputs) cannot fill the 64 KB OS pipe buffer and deadlock.
+                stderr_tail: deque[str] = deque(maxlen=200)
+
+                def _drain_stderr(stream, tail: deque[str]):
+                    try:
+                        for err_line in iter(stream.readline, ''):
+                            tail.append(err_line)
+                            this_logger.debug(f'[bwa] {err_line.rstrip()}')
+                    finally:
+                        stream.close()
+
+                stderr_thread = threading.Thread(
+                    target=_drain_stderr,
+                    args=(bwa.stderr, stderr_tail),
+                    daemon=True,
+                )
+                stderr_thread.start()
+
                 awk_cmd = [
                     'gawk', "-f",
                     ASSETS_PATH / f"{filtering}.awk"
@@ -163,6 +203,9 @@ class BWAMEM:
                     stdout=subprocess.PIPE,
                     env=awk_env,
                 )
+                # Close parent's reference to bwa.stdout so bwa receives
+                # SIGPIPE cleanly if gawk exits early.
+                bwa.stdout.close()
 
                 this_logger.debug(
                     'Processing and queuing incoming aligned reads.')
@@ -170,19 +213,21 @@ class BWAMEM:
                     queue.put(CandidateAlignment.from_line(line))
                 awk.stdout.close()
                 awk_return_code = awk.wait()
-                if awk_return_code:
-                    raise subprocess.CalledProcessError(awk_return_code, cmd)
                 bwa_return_code = bwa.wait()
+                stderr_thread.join()
+
+                if awk_return_code:
+                    raise subprocess.CalledProcessError(awk_return_code, awk_cmd)
                 if bwa_return_code:
-                    stdout, stderr = bwa.communicate()
+                    stderr_text = "".join(stderr_tail)
                     logger.error(
-                        "BWA mem failed. Output of BWA mem was:\n"
-                        "---STDOUT---\n"
-                        f"{stdout}"
+                        "BWA mem failed. Tail of BWA mem stderr was:\n"
                         "---STDERR---\n"
-                        f"{stderr}"
+                        f"{stderr_text}"
                     )
-                    raise subprocess.CalledProcessError(bwa_return_code, cmd)
+                    raise subprocess.CalledProcessError(
+                        bwa_return_code, cmd, stderr=stderr_text
+                    )
 
             this_logger.info('Aligning done.')
             queue.put(None)

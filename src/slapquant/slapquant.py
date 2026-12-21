@@ -51,10 +51,11 @@ def find_sl_sequence(
     # Store how many sequences we've processed
     processed: int = [0]
     if process_mode == "firstn":
-        # We only want to process the first N sequences, so that the queues
-        # don't become deadlocked.
-        # Use the queue maxsize as N.
-        to_process = softclipped.maxsize - 1
+        # We only want to process the first N sequences, leaving headroom below
+        # queue maxsize so sibling QueueTee outputs whose consumers start after
+        # SL detection cannot fill and deadlock the distributor.
+        margin = 1000 if softclipped.maxsize > 1000 else 2
+        to_process = max(1, softclipped.maxsize - margin)
     elif process_mode == "all":
         # In this case, we want to process all alignments. Set to_process to
         # zero, the actual check is for process == "all" below.
@@ -220,14 +221,15 @@ def process_reads_slapidentify(
     reference_genome: pathlib.Path,
     rnaseq_reads: list[pathlib.Path],
     sl_length: int = 9,
+    threads: int | None = None,
 ):
     # Index the genome
     bwa = BWAMEM(reference_genome)
-    n_cpus = multiprocessing.cpu_count()
+    n_cpus = threads if threads is not None else multiprocessing.cpu_count()
     # Running the alignment in parallel with 8 cores allocated to each worker
     # seems to be most efficient.
-    n_workers = min(n_cpus // 8, len(rnaseq_reads))
-    n_bwa_threads = min(n_cpus // n_workers, 8)
+    n_workers = max(1, min(n_cpus // 8, len(rnaseq_reads)))
+    n_bwa_threads = max(1, min(n_cpus // n_workers, 8))
     results: Counter[Seq] = Counter()
     with ProcessPoolExecutor(
         n_workers,
@@ -256,6 +258,7 @@ def process_reads(
     sl_sequence: Seq | None = None,
     sl_length: int = 9,
     pa_length: int = 6,
+    threads: int | None = None,
 ):
     if sl_sequence and sl_sequence[-1] == "G":
         logger.warning(
@@ -270,11 +273,11 @@ def process_reads(
 
     # Index the genome
     bwa = BWAMEM(reference_genome)
-    n_cpus = multiprocessing.cpu_count()
+    n_cpus = threads if threads is not None else multiprocessing.cpu_count()
     # Running the alignment in parallel with 8 cores allocated to each worker
     # seems to be most efficient.
-    n_workers = min(n_cpus // 8, len(rnaseq_reads))
-    n_bwa_threads = min(n_cpus // n_workers, 8)
+    n_workers = max(1, min(n_cpus // 8, len(rnaseq_reads)))
+    n_bwa_threads = max(1, min(n_cpus // n_workers, 8))
 
     with ProcessPoolExecutor(
         n_workers,
