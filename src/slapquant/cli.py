@@ -1,5 +1,6 @@
 import pathlib
 import argparse
+import sys
 
 from slapquant.slapquant import (
     process_reads as slapquant_process_reads,
@@ -12,7 +13,7 @@ from slapquant.slapstats import gather_stats as slapstats_gather_stats
 from geffa.geffa import Seq
 
 import logging
-logging.basicConfig(filename='/dev/stderr',
+logging.basicConfig(stream=sys.stderr,
                     format='%(levelname)s:\t%(message)s')
 logger = logging.getLogger()
 
@@ -122,6 +123,13 @@ def slapquant_main():
         default=6
     )
     parser.add_argument(
+        "-t",
+        "--threads",
+        help="Total CPU threads to use across alignment workers (default: all CPUs).",
+        type=int,
+        default=None,
+    )
+    parser.add_argument(
         '-v',
         '--verbose',
         help="Give more info about the process.",
@@ -149,7 +157,8 @@ def slapquant_main():
         args.rnaseq_reads,
         sl_sequence,
         args.sl_length,
-        args.pa_length
+        args.pa_length,
+        threads=args.threads,
     )
     gff.save('/dev/stdout')
 
@@ -189,6 +198,13 @@ def slapidentify_main():
         default=9
     )
     parser.add_argument(
+        "-t",
+        "--threads",
+        help="Total CPU threads to use across alignment workers (default: all CPUs).",
+        type=int,
+        default=None,
+    )
+    parser.add_argument(
         '-v',
         '--verbose',
         help="Give more info about the process.",
@@ -213,8 +229,9 @@ def slapidentify_main():
         args.reference_genome,
         args.rnaseq_reads,
         args.sl_length,
+        threads=args.threads,
     )
-    print(sl_sequence, file=open('/dev/stdout', 'w'))
+    print(sl_sequence, file=sys.stdout)
 
 
 def slapassign_main():
@@ -490,6 +507,13 @@ def slapspan_main():
         default=6
     )
     parser.add_argument(
+        "-t",
+        "--threads",
+        help="Total CPU threads to use across alignment workers (default: all CPUs).",
+        type=int,
+        default=None,
+    )
+    parser.add_argument(
         '-v',
         '--verbose',
         help="Give more info about the process.",
@@ -518,8 +542,9 @@ def slapspan_main():
         args.rnaseq_reads,
         sl_sequence,
         args.pa_length,
+        threads=args.threads,
     )
-    df.to_csv('/dev/stdout')
+    df.to_csv(sys.stdout)
 
 
 def slapstats_main():
@@ -562,4 +587,4 @@ def slapstats_main():
     df = slapstats_gather_stats(
         args.slas_pas_gff,
     )
-    df.to_csv('/dev/stdout')
+    df.to_csv(sys.stdout)

@@ -16,6 +16,7 @@ BEGIN {
 
     rname = $3
     pos = int($4)
+    sequence = $10
     cigar = $6
 
     if (match($6, /^([0-9]+)S([0-9]+)M/, groups_at_start)) {

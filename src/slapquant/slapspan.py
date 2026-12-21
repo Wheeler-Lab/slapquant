@@ -109,6 +109,7 @@ def process_reads(
     rnaseq_reads: list[pathlib.Path],
     sl_sequence: Seq | None = None,
     pa_length: int = 6,
+    threads: int | None = None,
 ):
     # Open GFF file containing SLAS and PAS features (from a previous
     # slapquant run)
@@ -159,11 +160,11 @@ def process_reads(
 
     # Index the genome
     bwa = BWAMEM(reference_genome)
-    n_cpus = multiprocessing.cpu_count()
+    n_cpus = threads if threads is not None else multiprocessing.cpu_count()
     # Running the alignment in parallel with 8 cores allocated to each worker
     # seems to be most efficient.
-    n_workers = min(n_cpus // 8, len(rnaseq_reads))
-    n_bwa_threads = n_cpus // n_workers
+    n_workers = max(1, min(n_cpus // 8, len(rnaseq_reads)))
+    n_bwa_threads = max(1, n_cpus // n_workers)
     with ProcessPoolExecutor(
         n_workers,
         initializer=_init_worker,
